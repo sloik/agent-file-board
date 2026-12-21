@@ -320,6 +320,37 @@ class WatchdogTests(unittest.TestCase):
         legacy['created_at'] = (self.now-timedelta(days=2)).isoformat();legacy['name'] = 'arbitrary'
         with self.assertRaises(ValueError):watchdog.native_run('owner/repo', legacy, dispatcher, self.sha, forbidden)
 
+    def test_post_cutover_legacy_non_success_does_not_poison_fresh_success(self):
+        # Regression: GitHub left scheduled run 47900487092 queued with the
+        # legacy title and no jobs from 2026-12-07; raising on it kept the
+        # watchdog alerting even after a fresh genuine success on 2026-12-15.
+        dispatcher = {'id': 9, 'created_at': (self.now-timedelta(days=30)).isoformat()}
+        def forbidden(*args):self.fail('legacy non-success cannot query or earn native proof credit')
+        zombie = {**self.run, 'id': 47900487092, 'name': 'Formal models',
+                  'display_title': 'Formal models', 'status': 'queued', 'conclusion': None,
+                  'created_at': (self.now-timedelta(days=8)).isoformat(),
+                  'updated_at': (self.now-timedelta(days=8)).isoformat(),
+                  'run_started_at': (self.now-timedelta(days=8)).isoformat()}
+        converted = watchdog.native_run('owner/repo', zombie, dispatcher, self.sha, forbidden)
+        self.assertEqual((converted['status'], converted['conclusion']), ('queued', None))
+        # A newer genuine success is healthy despite the older zombie attempt.
+        self.assertEqual(self.result(attempts=[converted, self.run])['result'], 'healthy')
+        # The zombie as the latest attempt still alerts once pending over two hours.
+        stale = self.result(attempts=[converted])
+        self.assertEqual(stale['result'], 'alert')
+        self.assertIn('pending over two hours', ' '.join(stale['reasons']))
+        # Completed non-success legacy attempts keep their outcome for assess().
+        for conclusion in ['failure', 'cancelled']:
+            failed = {**zombie, 'status': 'completed', 'conclusion': conclusion,
+                      'updated_at': self.now.isoformat()}
+            converted = watchdog.native_run('owner/repo', failed, dispatcher, self.sha, forbidden)
+            self.assertEqual(converted['conclusion'], conclusion)
+            self.assertEqual(self.result(attempts=[converted])['result'], 'alert')
+        # A claimed post-cutover legacy success still fails closed.
+        claimed = {**zombie, 'status': 'completed', 'conclusion': 'success'}
+        with self.assertRaises(ValueError):
+            watchdog.native_run('owner/repo', claimed, dispatcher, self.sha, forbidden)
+
     def test_exact_old_null_publication_is_retired_only_after_main_advances(self):
         data = copy.deepcopy(REAL_API);repo = data['source']['repository']['full_name']
         def converted(source, check, repository=repo):

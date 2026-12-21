@@ -156,7 +156,17 @@ def native_run(repository, run, dispatcher, main, reader, token=None):
         # a search containing a genuine new current-main publication.
         if timestamp(run.get('created_at')) < timestamp(dispatcher.get('created_at')):
             return non_success
-        raise ValueError('legacy title after native workflow creation')
+        if run.get('conclusion') == 'success':
+            # Only a claimed success could earn freshness credit or impersonate
+            # a native publication, so only that stays fail-closed.
+            raise ValueError('legacy title after native workflow creation')
+        # A non-success legacy run earns no credit either, but it must not
+        # poison the whole monitor: GitHub left scheduled run 47900487092
+        # queued with this title and no jobs from 2026-12-07, which kept the
+        # watchdog alerting even after a fresh genuine success on 2026-12-15.
+        # Return it unchanged so assess() applies its normal pending/failure
+        # rules (a stale queued latest attempt still alerts).
+        return run
     if (not re.fullmatch('[0-9a-f]{40}', run.get('head_sha', ''))
             or run.get('name') != 'Formal preparation ' + run['head_sha']
             or run.get('display_title') != run['name']):
